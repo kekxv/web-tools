@@ -36,6 +36,12 @@ const tools = [
     icon: 'Document'
   },
   {
+    path: '/markdown',
+    title: 'Markdown 在线渲染',
+    description: '实时预览 Markdown、流程图、图表和公式，支持导出 Word 和 PDF',
+    icon: 'EditPen'
+  },
+  {
     path: '/json-compare',
     title: 'JSON/XML 对比',
     description: '对比 JSON/XML 对象，高亮显示差异，支持数组匹配',

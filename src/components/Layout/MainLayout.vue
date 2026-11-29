@@ -64,6 +64,10 @@
             <el-icon><Document /></el-icon>
             <template #title>代码格式化</template>
           </el-menu-item>
+          <el-menu-item index="/markdown">
+            <el-icon><EditPen /></el-icon>
+            <template #title>Markdown 在线渲染</template>
+          </el-menu-item>
           <el-menu-item index="/json-compare">
             <el-icon><DataAnalysis /></el-icon>
             <template #title>JSON/XML 对比</template>
@@ -165,6 +169,10 @@
             <el-icon><Document /></el-icon>
             <template #title>代码格式化</template>
           </el-menu-item>
+          <el-menu-item index="/markdown">
+            <el-icon><EditPen /></el-icon>
+            <template #title>Markdown 在线渲染</template>
+          </el-menu-item>
           <el-menu-item index="/json-compare">
             <el-icon><DataAnalysis /></el-icon>
             <template #title>JSON/XML 对比</template>
@@ -218,7 +226,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { House, Files, Document, DataAnalysis, Key, Grid, Odometer, Van, Coin, Iphone, Picture, Tickets, Aim } from '@element-plus/icons-vue'
+import { House, Files, Document, EditPen, DataAnalysis, Key, Grid, Odometer, Van, Coin, Iphone, Picture, Tickets, Aim } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const isCollapse = ref(false)
@@ -267,6 +275,7 @@ const currentTitle = computed(() => {
     '/': '首页',
     '/diff': 'Diff 工具',
     '/formatter': '代码格式化',
+    '/markdown': 'Markdown 在线渲染',
     '/json-compare': 'JSON/XML 对比',
     '/base64': 'Base64 查看',
     '/hash': 'Hash 计算',

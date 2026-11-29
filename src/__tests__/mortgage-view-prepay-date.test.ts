@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
+import type { DOMWrapper, VueWrapper } from '@vue/test-utils'
 import MortgageView from '../views/MortgageView.vue'
 import { encodeMortgageShare, decodeMortgageShare } from '../utils/mortgage-share'
 
@@ -26,35 +27,43 @@ const stubs = {
 }
 
 /** 打开页面 → 设定起始日期 → 计算 → 展开提前还款 */
-async function openPrepayment(wrapper) {
-  await wrapper.findAll('.stub-date')[0].setValue('2026-10-06')
-  const calculate = wrapper.findAll('button').find((btn) => btn.text().includes('开始计算'))
-  await calculate.trigger('click')
-  const toggle = wrapper.findAll('button').find((btn) => btn.text().includes('试算提前还款'))
-  await toggle.trigger('click')
+type TestWrapper = VueWrapper<any>
+
+function findButton(wrapper: TestWrapper, text: string): DOMWrapper<Element> {
+  const button = wrapper.findAll('button').find((candidate) => candidate.text().includes(text))
+  if (!button) throw new Error(`找不到按钮：${text}`)
+  return button
 }
 
-const prepayPeriodInput = (wrapper) => wrapper.find('input[placeholder="0"]')
-const prepayDateInput = (wrapper) => wrapper.findAll('.stub-date')[1]
+async function openPrepayment(wrapper: TestWrapper) {
+  await wrapper.findAll('.stub-date')[0].setValue('2026-10-06')
+  await findButton(wrapper, '开始计算').trigger('click')
+  await findButton(wrapper, '试算提前还款').trigger('click')
+}
+
+const prepayPeriodInput = (wrapper: TestWrapper) => wrapper.find('input[placeholder="0"]')
+const prepayDateInput = (wrapper: TestWrapper) => wrapper.findAll('.stub-date')[1]
 
 describe('MortgageView prepayment timing', () => {
   it('restores and recalculates a shared borrowing plan', async () => {
     const source = mount(MortgageView, { global: { stubs } })
     await openPrepayment(source)
-    await source.findAll('button').find((button) => button.text() === '借款资金').trigger('click')
+    await findButton(source, '借款资金').trigger('click')
     await source.findAll('.borrow-inputs input')[0].setValue(12)
     await source.findAll('.borrow-inputs input')[1].setValue(48)
-    await source.findAll('button').find((button) => button.text() === '计算借款提前还款').trigger('click')
+    await findButton(source, '计算借款提前还款').trigger('click')
     const token = encodeMortgageShare(source.vm.shareData(), '123456')
     const target = mount(MortgageView, { global: { stubs } })
     target.vm.shareToken = token
     target.vm.shareCode = '123456'
     await target.vm.openEncryptedShare()
     expect(target.find('.borrow-inputs').exists()).toBe(true)
-    expect(target.findAll('.borrow-inputs input')[0].element.value).toBe('12')
-    expect(target.findAll('.borrow-inputs input')[1].element.value).toBe('48')
+    expect((target.findAll('.borrow-inputs input')[0].element as HTMLInputElement).value).toBe('12')
+    expect((target.findAll('.borrow-inputs input')[1].element as HTMLInputElement).value).toBe('48')
     expect(target.find('.borrow-plan-list').text()).toBe(source.find('.borrow-plan-list').text())
-    expect(decodeMortgageShare(token, '123456').prepayment.fundingMode).toBe('borrow')
+    const decoded = decodeMortgageShare(token, '123456')
+    expect(decoded).toBeDefined()
+    expect(decoded?.prepayment?.fundingMode).toBe('borrow')
     source.unmount()
     target.unmount()
   })
@@ -62,9 +71,9 @@ describe('MortgageView prepayment timing', () => {
     const wrapper = mount(MortgageView, { global: { stubs } })
     expect(wrapper.find('.feature-guide').exists()).toBe(true)
     expect(wrapper.find('.feature-guide').text()).toContain('借款提前还款')
-    await wrapper.findAll('button').find((button) => button.text().includes('开始计算')).trigger('click')
+    await findButton(wrapper, '开始计算').trigger('click')
     expect(wrapper.find('.feature-guide').exists()).toBe(false)
-    await wrapper.findAll('button').find((button) => button.text() === '重置').trigger('click')
+    await findButton(wrapper, '重置').trigger('click')
     expect(wrapper.find('.feature-guide').exists()).toBe(true)
   })
   it('shows one funding form at a time and preserves the selected form when switching back', async () => {
@@ -72,10 +81,10 @@ describe('MortgageView prepayment timing', () => {
     await openPrepayment(wrapper)
     expect(wrapper.find('.prepay-inputs').exists()).toBe(true)
     expect(wrapper.find('.borrow-inputs').exists()).toBe(false)
-    await wrapper.findAll('button').find((button) => button.text() === '借款资金').trigger('click')
+    await findButton(wrapper, '借款资金').trigger('click')
     expect(wrapper.find('.prepay-inputs').exists()).toBe(false)
     expect(wrapper.find('.borrow-inputs').exists()).toBe(true)
-    await wrapper.findAll('button').find((button) => button.text() === '自有资金').trigger('click')
+    await findButton(wrapper, '自有资金').trigger('click')
     expect(wrapper.find('.prepay-inputs').exists()).toBe(true)
     expect(wrapper.find('.plan-list').exists()).toBe(true)
   })
@@ -83,14 +92,14 @@ describe('MortgageView prepayment timing', () => {
     const wrapper = mount(MortgageView, { global: { stubs } })
     await openPrepayment(wrapper)
     await prepayPeriodInput(wrapper).setValue('12')
-    expect(prepayDateInput(wrapper).element.value).toBe('2027-10-06')
+    expect((prepayDateInput(wrapper).element as HTMLInputElement).value).toBe('2027-10-06')
   })
 
   it('fills the number of periods when a date is picked', async () => {
     const wrapper = mount(MortgageView, { global: { stubs } })
     await openPrepayment(wrapper)
     await prepayDateInput(wrapper).setValue('2028-10-06')
-    expect(Number(prepayPeriodInput(wrapper).element.value)).toBe(24)
+    expect(Number((prepayPeriodInput(wrapper).element as HTMLInputElement).value)).toBe(24)
   })
 
   it('snaps a date outside the loan back to an immediate prepayment', async () => {
@@ -99,8 +108,8 @@ describe('MortgageView prepayment timing', () => {
     await prepayPeriodInput(wrapper).setValue('12')
     // 贷款开始之前的日期无法提前还款，回落到 0 期并同步回起始日期
     await prepayDateInput(wrapper).setValue('2020-01-01')
-    expect(Number(prepayPeriodInput(wrapper).element.value)).toBe(0)
-    expect(prepayDateInput(wrapper).element.value).toBe('2026-10-06')
+    expect(Number((prepayPeriodInput(wrapper).element as HTMLInputElement).value)).toBe(0)
+    expect((prepayDateInput(wrapper).element as HTMLInputElement).value).toBe('2026-10-06')
   })
 
   it('moves the prepayment date when the loan start date changes', async () => {
@@ -108,7 +117,7 @@ describe('MortgageView prepayment timing', () => {
     await openPrepayment(wrapper)
     await prepayPeriodInput(wrapper).setValue('12')
     await wrapper.findAll('.stub-date')[0].setValue('2027-03-15')
-    expect(prepayDateInput(wrapper).element.value).toBe('2028-03-15')
+    expect((prepayDateInput(wrapper).element as HTMLInputElement).value).toBe('2028-03-15')
   })
 
   it('shows the resulting payoff date for each plan', async () => {

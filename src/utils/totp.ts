@@ -89,13 +89,6 @@ export function generateRandomSecret(length: number = 20): string {
 }
 
 /**
- * 获取当前时间步
- */
-function getTimeStep(period: number): number {
-  return Math.floor(Date.now() / 1000 / period)
-}
-
-/**
  * 获取当前周期剩余秒数
  */
 export function getRemainingSeconds(period: number = 30): number {

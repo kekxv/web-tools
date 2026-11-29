@@ -40,7 +40,6 @@ async function hashFileWithWebCrypto(
   algorithm: string,
   asBase64: boolean = false
 ): Promise<string> {
-  const chunkSize = 2 * 1024 * 1024 // 2MB chunks
   const subtleAlgorithm = WEB_CRYPTO_ALGORITHMS[algorithm]
 
   const digest = await crypto.subtle.digest(subtleAlgorithm, await file.arrayBuffer())

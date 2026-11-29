@@ -24,6 +24,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '代码格式化' }
       },
       {
+        path: 'markdown',
+        name: 'Markdown',
+        component: () => import('../views/MarkdownView.vue'),
+        meta: { title: 'Markdown 在线渲染' }
+      },
+      {
         path: 'json-compare',
         name: 'JsonCompare',
         component: () => import('../views/JsonCompareView.vue'),
