@@ -482,22 +482,37 @@
                 本次收集：{{ networkReport }}
                 <template v-if="!hasPublicCandidate"> · 没有公网地址</template>
                 <template v-if="peerStunUrls.length"> · 复用对方 STUN {{ peerStunUrls.length }} 个</template>
+                <template v-if="turnEnabled">
+                  · TURN 已配置
+                  <template v-if="candidateSummary?.relay"> · 中继 {{ candidateSummary.relay }}</template>
+                  <template v-else-if="candidateSummary"> · 未产出中继候选</template>
+                </template>
+                <template v-else> · TURN 未配置</template>
+                <template v-if="symmetricNatLikely"> · 疑似对称 NAT</template>
               </div>
+              <p v-if="failureExplanation" class="failure-explain">{{ failureExplanation }}</p>
               <div v-if="failure?.code" class="failure-code">
-                <span>错误码</span>
-                <code>{{ failure.code }}</code>
-                <CopyButton
-                  :text="failure.code"
-                  link
-                  show-label
-                  label="复制"
-                  success-message="错误码已复制"
-                />
+                <div class="failure-code-row">
+                  <span class="failure-code-label">错误码</span>
+                  <code>{{ failure.code }}</code>
+                  <CopyButton
+                    :text="failure.code"
+                    link
+                    show-label
+                    label="复制"
+                    success-message="错误码已复制"
+                  />
+                </div>
+                <div class="failure-code-row">
+                  <span class="failure-code-label">原因</span>
+                  <span class="failure-code-reason">{{ failureReason }}</span>
+                </div>
               </div>
               <div class="failure-hint">{{ failure?.hint }}</div>
               <div class="failure-actions">
                 <el-button type="primary" @click="resetPairing(false)">重置配对后重试</el-button>
                 <el-button @click="openNetworkSettings">网络设置（STUN / TURN）</el-button>
+                <el-button @click="copyFailureDiagnostics">复制诊断</el-button>
               </div>
             </template>
           </el-result>
@@ -782,6 +797,17 @@ const ERROR_CODES = {
 } as const
 type FailureCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES]
 
+const FAILURE_REASONS: Record<FailureCode, string> = {
+  [ERROR_CODES.peerBye]: '对方关闭页面或主动取消了配对',
+  [ERROR_CODES.connectTimeout]: '25 秒内没有完成 ICE 连通性检查',
+  [ERROR_CODES.iceFailed]: 'ICE 连通性检查失败：候选地址无法配对（STUN 通 ≠ 可直连）',
+  [ERROR_CODES.dcClosed]: '数据通道在握手完成前被关闭',
+  [ERROR_CODES.handshakeLost]: '握手期间网络连接中断',
+  [ERROR_CODES.answerFailed]: '连接码无效或已损坏，无法生成回执码',
+  [ERROR_CODES.offerEncodeFailed]: '本地 SDP / 连接码生成失败',
+  [ERROR_CODES.answerRejected]: '回执码无效或无法应用到当前连接'
+}
+
 const route = useRoute()
 const router = useRouter()
 
@@ -850,6 +876,19 @@ const statusText = ref('正在穿透 NAT / 防火墙…')
 const failure = ref<{ code: FailureCode; title: string; message: string; hint: string } | null>(
   null
 )
+const failureReason = computed(() =>
+  failure.value ? FAILURE_REASONS[failure.value.code] : ''
+)
+const failureExplanation = computed(() => {
+  if (!failure.value) return ''
+  if (failure.value.code === ERROR_CODES.iceFailed) {
+    return 'STUN 只负责发现公网地址，不负责转发数据。双方交换候选后还要做 ICE 连通性检查；如果 NAT 是对称型，或防火墙拦截入站 UDP，检查就会失败。这不是“STUN 没连上”，需要 TURN 中继或换一个网络。'
+  }
+  if (failure.value.code === ERROR_CODES.connectTimeout) {
+    return 'STUN 自检通过只代表你能访问 STUN 服务器，不代表对方能向你发起连接。超时通常也是 NAT / 防火墙拦截导致的。'
+  }
+  return ''
+})
 const connectionLost = ref(false)
 const channelOpen = ref(false)
 const connectionState = ref<RTCPeerConnectionState>('new')
@@ -2038,6 +2077,16 @@ function fallbackCopy(text: string): boolean {
   }
 }
 
+async function copyPlainText(text: string, successMessage: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success(successMessage)
+  } catch {
+    if (fallbackCopy(text)) ElMessage.success(successMessage)
+    else ElMessage.warning('复制失败，请手动截图')
+  }
+}
+
 async function copyDiagnostics() {
   const test = selfTest.value
   if (!test) return
@@ -2053,14 +2102,32 @@ async function copyDiagnostics() {
     `候选: ${test.report}`,
     `结论: ${test.ok ? (test.symmetric ? '疑似对称 NAT' : '公网映射正常') : '未拿到公网地址'}`
   ]
-  const text = lines.join('\n')
-  try {
-    await navigator.clipboard.writeText(text)
-    ElMessage.success('诊断信息已复制')
-  } catch {
-    if (fallbackCopy(text)) ElMessage.success('诊断信息已复制')
-    else ElMessage.warning('复制失败，请手动截图')
-  }
+  await copyPlainText(lines.join('\n'), '诊断信息已复制')
+}
+
+async function copyFailureDiagnostics(): Promise<void> {
+  const current = failure.value
+  if (!current) return
+  const test = selfTest.value
+  const lines = [
+    `P2P 失败诊断 ${new Date().toLocaleString()}`,
+    `错误码: ${current.code}`,
+    `原因: ${failureReason.value}`,
+    `标题: ${current.title}`,
+    `信息: ${current.message}`,
+    `提示: ${current.hint}`,
+    `UA: ${navigator.userAgent}`,
+    `secureContext: ${window.isSecureContext}`,
+    `STUN: ${stunUrls.value.length} 个`,
+    ...(test?.stuns ?? []).map(
+      (probe) => `${probe.ok ? '✓' : '✗'} ${probe.url}${probe.ok ? ` ${probe.latencyMs}ms` : ''}`
+    ),
+    `TURN: ${turnEnabled.value ? '已配置' : '未配置'}`,
+    `本机候选: ${networkReport.value || '未收集'}`,
+    `疑似对称 NAT: ${symmetricNatLikely.value ? '是' : '否'}`,
+    `对方 STUN: ${peerStunUrls.value.length} 个`
+  ]
+  await copyPlainText(lines.join('\n'), '失败诊断已复制')
 }
 
 async function runSelfTest() {
@@ -2262,9 +2329,9 @@ function attachPcHandlers(peer: RTCPeerConnection, generation: number) {
       } else {
         failWith(
           ERROR_CODES.iceFailed,
-          'P2P 直连失败',
+          hasPublicCandidate.value ? 'STUN 已连通，但 P2P 打洞失败' : 'P2P 直连失败',
           hasPublicCandidate.value
-            ? '双方网络无法建立直连，常见于对称型 NAT、公司严格内网防火墙或校园网隔离。'
+            ? '双方都拿到了公网候选，但 ICE 连通性检查没有成功，常见于对称型 NAT、公司严格内网防火墙或校园网隔离。'
             : '本机只收集到局域网地址，跨网络无法直连。',
           hasPublicCandidate.value
             ? '建议双方连接同一 Wi-Fi，或一方切换手机热点后点击“重置配对”重试；也可以在“高级设置”里配置 TURN 中继。'
@@ -2999,20 +3066,36 @@ onBeforeUnmount(() => {
 
 .failure-code {
   display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   margin: 0 auto 12px;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border-radius: 8px;
   background: #f4f6f9;
   color: #606266;
   font-size: 12px;
+  text-align: left;
+}
+
+.failure-code-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.failure-code-label {
+  color: #909399;
 }
 
 .failure-code code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-weight: 600;
   color: #c45656;
+}
+
+.failure-code-reason {
+  color: #606266;
 }
 
 .failure-actions {
@@ -3148,6 +3231,18 @@ onBeforeUnmount(() => {
 
 .reset-link {
   margin-top: 10px;
+}
+
+.failure-explain {
+  max-width: 580px;
+  margin: 0 auto 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f4f8ff;
+  color: #5a7ea8;
+  font-size: 12px;
+  line-height: 1.7;
+  text-align: left;
 }
 
 .failure-hint {
