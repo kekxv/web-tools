@@ -10,6 +10,7 @@ import {
   extractSignalCode,
   isUsableSdp,
   slimSdp,
+  summarizeCandidates,
   supportsSignalCompression
 } from '../utils/p2p-signaling'
 
@@ -37,6 +38,41 @@ const SAMPLE_SDP = [
 ].join('\r\n')
 
 describe('P2P 信令编码', () => {
+  describe('候选统计', () => {
+    it('区分局域网、公网与中继候选', () => {
+      const sdp = [
+        'a=candidate:1 1 udp 2113937151 192.168.1.23 51820 typ host generation 0',
+        'a=candidate:2 1 udp 1677729535 203.0.113.42 62000 typ srflx raddr 192.168.1.23 rport 51820',
+        'a=candidate:3 1 udp 1677729535 203.0.113.42 62000 typ srflx raddr 192.168.1.23 rport 51820',
+        'a=candidate:4 1 udp 41885439 198.51.100.9 49152 typ relay raddr 203.0.113.42 rport 62000',
+        'a=end-of-candidates'
+      ].join('\r\n')
+      expect(summarizeCandidates(sdp)).toEqual({
+        host: 1,
+        srflx: 2,
+        prflx: 0,
+        relay: 1,
+        publicAddresses: ['203.0.113.42', '198.51.100.9'],
+        srflxEndpoints: ['203.0.113.42:62000']
+      })
+    })
+
+    it('只有局域网候选时公网地址为空', () => {
+      const sdp = 'a=candidate:1 1 udp 2113937151 192.168.1.23 51820 typ host'
+      const summary = summarizeCandidates(sdp)
+      expect(summary.host).toBe(1)
+      expect(summary.publicAddresses).toEqual([])
+      expect(summarizeCandidates('')).toEqual({
+        host: 0,
+        srflx: 0,
+        prflx: 0,
+        relay: 0,
+        publicAddresses: [],
+        srflxEndpoints: []
+      })
+    })
+  })
+
   describe('Base64URL', () => {
     it('应该能往返编码各种长度的字节', () => {
       for (const length of [1, 2, 3, 4, 5, 17, 256]) {

@@ -319,13 +319,50 @@ const currentTitle = computed(() => {
 
 /* ========== 桌面端侧边栏 ========== */
 .sidebar {
+  display: flex;
+  flex-direction: column;
   background: #ffffff;
   border-right: 1px solid #e4e7ed;
   transition: width 0.3s;
   overflow: hidden;
 }
 
+/* 菜单项多于一屏时可独立滚动，logo 固定 */
+.sidebar > .el-menu,
+.mobile-sidebar > .el-menu {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #c8ccd4 transparent;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sidebar > .el-menu::-webkit-scrollbar,
+.mobile-sidebar > .el-menu::-webkit-scrollbar {
+  width: 6px;
+}
+
+.sidebar > .el-menu::-webkit-scrollbar-track,
+.mobile-sidebar > .el-menu::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sidebar > .el-menu::-webkit-scrollbar-thumb,
+.mobile-sidebar > .el-menu::-webkit-scrollbar-thumb {
+  background: #d4d7de;
+  border-radius: 3px;
+}
+
+.sidebar > .el-menu::-webkit-scrollbar-thumb:hover,
+.mobile-sidebar > .el-menu::-webkit-scrollbar-thumb:hover {
+  background: #b9bec8;
+}
+
 .logo {
+  flex: 0 0 60px;
   height: 60px;
   display: flex;
   align-items: center;
@@ -411,11 +448,18 @@ const currentTitle = computed(() => {
 }
 
 .mobile-sidebar {
+  display: flex;
+  flex-direction: column;
   width: 220px !important;
   background: #ffffff;
   border-right: 1px solid #e4e7ed;
   height: 100%;
+  overflow: hidden;
   box-shadow: 2px 0 8px rgba(0, 0, 0, 0.15);
+}
+
+.mobile-sidebar .logo {
+  flex: 0 0 60px;
 }
 
 .mobile-sidebar .logo {

@@ -11,7 +11,10 @@
         </div>
         <div class="hero-badges">
           <span class="badge"><el-icon><Lock /></el-icon> DTLS 端到端加密</span>
-          <span class="badge"><el-icon><Connection /></el-icon> 不经过服务器</span>
+          <span class="badge">
+            <el-icon><Connection /></el-icon>
+            {{ turnEnabled ? 'TURN 中继已启用' : '默认不经过服务器' }}
+          </span>
         </div>
       </header>
 
@@ -25,6 +28,15 @@
       />
 
       <template v-else>
+        <el-alert
+          v-if="!secureContext"
+          type="warning"
+          :closable="false"
+          show-icon
+          title="当前页面不是安全上下文（HTTPS）"
+          description="部分浏览器会限制非 HTTPS 页面上的 WebRTC 或大文件保存能力，建议通过 HTTPS 访问后再配对。"
+        />
+
         <el-card v-if="autoJoining" class="panel status-card" shadow="never">
           <div class="status-loading">
             <el-icon class="is-loading" :size="36"><Loading /></el-icon>
@@ -56,7 +68,7 @@
                     {{ creating ? '正在收集网络地址…' : '生成直连邀请' }}
                   </el-button>
                   <p class="action-hint">
-                    会等待 ICE 候选收集完成（最多 2.5 秒），生成一段可发微信 / QQ 的短口令。
+                    会等待 ICE 候选收集完成（通常 1~2 秒，网络较慢时最多 8 秒），生成一段可发微信 / QQ 的短口令。
                   </p>
                   <ol class="steps">
                     <li><span class="step-no">1</span><div><strong>发送连接码</strong><p>把链接或口令发给对方，链接可直接点开。</p></div></li>
@@ -106,13 +118,159 @@
                 <span v-else>当前浏览器不支持 File System Access API，将使用内存接收。</span>
               </div>
             </div>
+
+            <div ref="turnSectionRef" class="net-tools">
+              <label class="field-label">STUN 打洞服务器（可多选）</label>
+              <el-select
+                v-model="stunSelected"
+                multiple
+                collapse-tags
+                collapse-tags-tooltip
+                placeholder="选择公开 STUN 服务器"
+                class="stun-select"
+              >
+                <el-option-group label="国内">
+                  <el-option
+                    v-for="server in domesticStunServers"
+                    :key="server.id"
+                    :label="stunOptionLabel(server)"
+                    :value="server.id"
+                  />
+                </el-option-group>
+                <el-option-group label="国际">
+                  <el-option
+                    v-for="server in globalStunServers"
+                    :key="server.id"
+                    :label="stunOptionLabel(server)"
+                    :value="server.id"
+                  />
+                </el-option-group>
+              </el-select>
+              <div class="stun-presets">
+                <el-button
+                  v-for="preset in STUN_PRESETS"
+                  :key="preset.id"
+                  size="small"
+                  @click="applyStunPreset(preset.id)"
+                >
+                  {{ preset.label }}
+                </el-button>
+              </div>
+              <label class="field-label stun-custom-label">自定义 STUN（可选）</label>
+              <el-input
+                v-model="stunCustom"
+                type="textarea"
+                :rows="2"
+                placeholder="每行一个，例如 stun:stun.example.com:3478"
+              />
+              <p class="stun-note">
+                自定义地址会和上面勾选的服务器一起使用；不同网络能连通的节点不同，改完可点“网络自检”验证。
+              </p>
+              <p v-if="stunCustomInvalid" class="net-warn">
+                自定义 STUN 格式无法识别，已忽略；请填写 stun:host:port。
+              </p>
+              <p v-else-if="!stunUrls.length" class="net-warn">
+                没有可用的 STUN，只能收集局域网候选，跨网络无法连接。
+              </p>
+              <div v-else class="stun-active">
+                <span class="stun-active-label">当前 {{ stunUrls.length }} 个</span>
+                <span v-for="url in stunUrls" :key="url" class="net-chip">{{ stunHost(url) }}</span>
+              </div>
+
+              <div class="net-tools-row">
+                <el-button size="small" :loading="testingNetwork" @click="runSelfTest">
+                  网络自检
+                </el-button>
+                <span class="net-tools-hint">检查当前网络能否拿到公网地址，不会连接任何人</span>
+              </div>
+
+              <el-alert
+                v-if="selfTest"
+                :type="
+                  selfTest.ok && !selfTest.symmetric && (!turnEnabled || selfTest.relay)
+                    ? 'success'
+                    : 'warning'
+                "
+                :closable="false"
+                show-icon
+                :title="
+                  turnEnabled && !selfTest.relay
+                    ? 'TURN 没有返回中继地址'
+                    : !stunUrls.length && !turnEnabled
+                      ? '没有启用 STUN 服务器'
+                      : selfTest.symmetric
+                      ? '疑似对称型 NAT · STUN 可能无法直连'
+                      : selfTest.ok
+                        ? `公网映射正常${selfTest.exitIp ? ' · 出口 IP ' + selfTest.exitIp : ''}`
+                        : '没有拿到公网地址'
+                "
+                :description="
+                  turnEnabled && !selfTest.relay
+                    ? `${selfTest.report}。请检查 TURN 地址、账号密码，以及网络是否放行 UDP 3478 / TCP 443。`
+                    : !stunUrls.length && !turnEnabled
+                      ? '请在下方勾选公开节点，或填写自己的 STUN 地址。'
+                      : selfTest.symmetric
+                      ? `${selfTest.report}。不同 STUN 看到的公网端口不一致，跨网络打洞容易失败，建议在下方配置 TURN 中继。`
+                      : selfTest.ok
+                        ? `${selfTest.report}。跨网络通常可以直连；如果对方也在严格 NAT 后，可能仍需要 TURN 中继。`
+                        : selfTest.stuns.length > 0 && selfTest.stuns.every((probe) => !probe.ok)
+                          ? `${selfTest.report}。所有 STUN 节点都没有响应${isSafari ? '（Safari 可先关闭 iCloud 私人中继 / VPN / 锁定模式，或改用 Chrome 验证）' : ''}：同一 Wi-Fi 仍可连接，跨网络请换手机热点或配置 TURN 中继。`
+                          : `${selfTest.report}。所选 STUN 均未返回公网地址：可能是节点不可用，或网络拦截了 UDP / STUN。可切换“仅国内 / 仅国际”重试，或换手机热点；仍然失败请配置 TURN 中继。`
+                "
+              />
+
+              <div v-if="selfTest && selfTest.stuns.length" class="stun-probe-box">
+                <div class="stun-probe-head">
+                  <span>节点响应</span>
+                  <el-button link size="small" @click="copyDiagnostics">复制诊断</el-button>
+                </div>
+                <div class="stun-probe-list">
+                  <span
+                    v-for="probe in selfTest.stuns"
+                    :key="probe.url"
+                    class="stun-probe-item"
+                    :class="{ down: !probe.ok }"
+                  >
+                    {{ stunHost(probe.url) }}
+                    <em>{{ probe.ok ? `${probe.latencyMs} ms` : '无响应' }}</em>
+                  </span>
+                </div>
+              </div>
+
+              <button type="button" class="advanced-toggle" @click="showTurnSettings = !showTurnSettings">
+                <span>{{ showTurnSettings ? '收起' : '高级' }}：TURN 中继（穿透严格 NAT）</span>
+                <span class="chev" :class="{ open: showTurnSettings }">▾</span>
+              </button>
+
+              <div v-if="showTurnSettings" class="turn-form">
+                <el-alert
+                  type="info"
+                  :closable="false"
+                  show-icon
+                  title="什么时候需要 TURN？"
+                  description="双方都在公司 / 校园网、手机运营商 CGNAT 等严格 NAT 后面时，仅靠 STUN 无法直连。填入自己的 TURN 服务器后可经中继连通；流量仍是 DTLS 端到端加密的，中继只能看到加密数据。"
+                />
+                <label class="field-label">TURN 地址（可填多个，用逗号分隔）</label>
+                <el-input v-model="turnConfig.urls" placeholder="turn:turn.example.com:3478" />
+                <div class="turn-row">
+                  <el-input v-model="turnConfig.username" placeholder="用户名（公开中继可留空）" />
+                  <el-input
+                    v-model="turnConfig.credential"
+                    type="password"
+                    show-password
+                    placeholder="密码"
+                  />
+                </div>
+                <p class="turn-note">配置只保存在本机浏览器；中继只转发加密后的数据，无法查看聊天或文件内容。</p>
+              </div>
+            </div>
           </el-card>
 
           <div class="guide-grid">
             <div class="guide-item">
               <span class="guide-no">01</span>
               <h3>一次交换，严格一个来回</h3>
-              <p>等待全量 ICE 候选收集完成后一次性打包，不需要信令服务器反复转发候选地址。</p>
+              <p>等待全量 ICE 候选（含公网地址）收集完成后一次性打包，不需要信令服务器反复转发候选地址；对称 NAT 可配置 TURN 中继。</p>
             </div>
             <div class="guide-item">
               <span class="guide-no">02</span>
@@ -175,6 +333,20 @@
             />
           </div>
 
+          <div v-if="networkReport" class="net-report">
+            <span class="net-report-label">网络地址</span>
+            <span class="net-chip">{{ networkReport }}</span>
+            <span v-if="candidateSummary?.publicAddresses.length" class="net-chip">
+              出口 {{ candidateSummary.publicAddresses[0] }}
+            </span>
+            <span v-if="!hasPublicCandidate" class="net-warn">
+              没有公网地址，只能同一局域网互连
+            </span>
+            <span v-else-if="symmetricNatLikely" class="net-warn">
+              多个公网映射，疑似对称型 NAT，建议配置 TURN
+            </span>
+          </div>
+
           <el-divider />
 
           <div class="panel-head">
@@ -199,7 +371,7 @@
             <el-icon v-if="!confirming"><Connection /></el-icon>
             确认并建立连接
           </el-button>
-          <p class="action-hint">对方需要保持页面打开；确认后若 15 秒内无法连通，会给出可操作的排查建议。</p>
+          <p class="action-hint">对方需要保持页面打开；确认后若 25 秒内无法连通，会给出可操作的排查建议。</p>
         </el-card>
 
         <el-card v-else-if="stage === 'answer'" class="panel" shadow="never">
@@ -230,11 +402,24 @@
             />
           </div>
 
+          <div v-if="networkReport" class="net-report">
+            <span class="net-report-label">网络地址</span>
+            <span class="net-chip">{{ networkReport }}</span>
+            <span v-if="!hasPublicCandidate" class="net-warn">
+              没有公网地址，只能同一局域网互连
+            </span>
+            <span v-else-if="symmetricNatLikely" class="net-warn">
+              多个公网映射，疑似对称型 NAT，建议配置 TURN
+            </span>
+          </div>
+
           <div class="waiting-box">
             <el-icon class="is-loading" :size="22"><Loading /></el-icon>
             <div>
               <strong>等待发起方确认…</strong>
-              <p>收到 {{ iceCandidateCount }} 个候选地址。如果长时间没有反应，请让对方检查是否粘贴了正确的回执码。</p>
+              <p>
+                收到 {{ iceCandidateCount }} 个候选地址<template v-if="networkReport">（{{ networkReport }}）</template>。如果长时间没有反应，请让对方检查是否粘贴了正确的回执码。
+              </p>
             </div>
           </div>
 
@@ -247,8 +432,9 @@
             <h2>正在打通 P2P 直连…</h2>
             <p>{{ statusText }}</p>
             <div class="connect-facts">
-              <span>已收集 {{ iceCandidateCount }} 个候选地址</span>
-              <span>15 秒未连通会自动提示排查方案</span>
+              <span>{{ networkReport || `已收集 ${iceCandidateCount} 个候选地址` }}</span>
+              <span v-if="!hasPublicCandidate">没有公网地址，跨网络无法直连</span>
+              <span>25 秒未连通会自动提示排查方案</span>
             </div>
             <el-button @click="resetPairing(false)">取消配对</el-button>
           </div>
@@ -257,8 +443,15 @@
         <el-card v-else-if="stage === 'failed'" class="panel status-card" shadow="never">
           <el-result icon="error" :title="failure?.title || '配对失败'" :sub-title="failure?.message">
             <template #extra>
+              <div v-if="networkReport" class="failure-net">
+                本次收集：{{ networkReport }}
+                <template v-if="!hasPublicCandidate"> · 没有公网地址</template>
+              </div>
               <div class="failure-hint">{{ failure?.hint }}</div>
-              <el-button type="primary" @click="resetPairing(false)">重置配对后重试</el-button>
+              <div class="failure-actions">
+                <el-button type="primary" @click="resetPairing(false)">重置配对后重试</el-button>
+                <el-button @click="openNetworkSettings">网络设置（STUN / TURN）</el-button>
+              </div>
             </template>
           </el-result>
         </el-card>
@@ -424,8 +617,10 @@ import {
   decodeSignal,
   encodeSignal,
   extractSignalCode,
-  slimSdp
+  slimSdp,
+  summarizeCandidates
 } from '../utils/p2p-signaling'
+import type { CandidateSummary } from '../utils/p2p-signaling'
 import {
   MAX_CHAT_TEXT,
   SEND_BUFFER_HIGH_WATER,
@@ -444,6 +639,14 @@ import {
   waitForDrain
 } from '../utils/p2p-transfer'
 import type { BufferedChannel, ControlMessage, TransferMode } from '../utils/p2p-transfer'
+import {
+  DEFAULT_STUN_IDS,
+  STUN_PRESETS,
+  STUN_SERVERS,
+  normalizeStunUrls,
+  resolveStunUrls
+} from '../utils/stun-servers'
+import type { StunPresetId, StunServer } from '../utils/stun-servers'
 
 type Stage = 'lobby' | 'offer' | 'answer' | 'connecting' | 'connected' | 'failed'
 type FileStatus = 'queued' | 'waiting' | 'awaiting' | 'sending' | 'receiving' | 'done' | 'cancelled' | 'error'
@@ -506,20 +709,12 @@ type SaveFilePicker = (options?: {
   types?: Array<{ description?: string; accept: Record<string, string[]> }>
 }) => Promise<FileSystemFileHandle>
 
-const ICE_SERVERS: RTCIceServer[] = [
-  // 国内公开 STUN，优先打通本地局域网与运营商公网映射
-  { urls: 'stun:stun.miwifi.com:3478' },
-  { urls: 'stun:stun.qq.com:3478' },
-  { urls: 'stun:stun.chat.bilibili.com:3478' },
-  { urls: 'stun:stun.hitv.com:3478' },
-  // 国际节点兜底
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:stun.nextcloud.com:443' },
-  { urls: 'stun:stun.l.google.com:19302' }
-]
-
-const ICE_GATHER_TIMEOUT = 2500
-const CONNECT_TIMEOUT = 15000
+// 有公网候选后至少再等 1.2 秒，让其余 STUN 也有机会返回；
+// 一个公网地址都没拿到时最多等 8 秒，尽量救回响应慢的网络。
+const ICE_GATHER_MIN = 1200
+const ICE_GATHER_MAX = 8000
+const ICE_SLOW_HINT = 3000
+const CONNECT_TIMEOUT = 25000
 const DISCONNECT_GRACE = 10000
 const HEARTBEAT_TIMEOUT = 45000
 const STREAM_THRESHOLD = 256 * 1024 * 1024
@@ -530,6 +725,35 @@ const route = useRoute()
 const router = useRouter()
 
 const supported = ref(typeof RTCPeerConnection !== 'undefined')
+const secureContext = typeof window === 'undefined' || window.isSecureContext
+const isSafari = (() => {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  return /Safari\//.test(ua) && !/Chrome\/|Chromium\/|Edg\/|OPR\/|Firefox\//.test(ua)
+})()
+const TURN_STORAGE_KEY = 'p2p-turn-v1'
+
+interface TurnConfig {
+  urls: string
+  username: string
+  credential: string
+}
+
+function loadTurnConfig(): TurnConfig {
+  const empty: TurnConfig = { urls: '', username: '', credential: '' }
+  try {
+    const raw = window.localStorage.getItem(TURN_STORAGE_KEY)
+    if (!raw) return empty
+    const parsed = JSON.parse(raw) as Partial<TurnConfig>
+    return {
+      urls: typeof parsed.urls === 'string' ? parsed.urls : '',
+      username: typeof parsed.username === 'string' ? parsed.username : '',
+      credential: typeof parsed.credential === 'string' ? parsed.credential : ''
+    }
+  } catch {
+    return empty
+  }
+}
 const stage = ref<Stage>('lobby')
 const lobbyTab = ref<'create' | 'join'>('create')
 const creating = ref(false)
@@ -543,6 +767,23 @@ const answerInput = ref('')
 const joinInput = ref('')
 const peerName = ref('')
 const iceCandidateCount = ref(0)
+const candidateSummary = ref<CandidateSummary | null>(null)
+const testingNetwork = ref(false)
+interface StunProbeResult {
+  url: string
+  ok: boolean
+  latencyMs: number | null
+}
+
+const selfTest = ref<{
+  ok: boolean
+  symmetric: boolean
+  relay: boolean
+  exitIp: string
+  report: string
+  stuns: StunProbeResult[]
+} | null>(null)
+const showTurnSettings = ref(false)
 const statusText = ref('正在穿透 NAT / 防火墙…')
 const failure = ref<{ title: string; message: string; hint: string } | null>(null)
 const connectionLost = ref(false)
@@ -554,6 +795,7 @@ const chatInput = ref('')
 const dragging = ref(false)
 const messageListRef = ref<HTMLElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
+const turnSectionRef = ref<HTMLElement | null>(null)
 const chunkSize = ref(pickChunkSize())
 
 function readStorage(key: string, fallback: string): string {
@@ -592,6 +834,128 @@ const saveFilePicker: SaveFilePicker | undefined = (() => {
 const streamSupported = ref(Boolean(saveFilePicker))
 const streamThresholdLabel = formatBytes(STREAM_THRESHOLD, 0)
 
+const turnConfig = ref<TurnConfig>(loadTurnConfig())
+const turnEnabled = computed(() => turnConfig.value.urls.trim().length > 0)
+
+watch(
+  turnConfig,
+  (value) => {
+    try {
+      if (value.urls.trim()) {
+        window.localStorage.setItem(TURN_STORAGE_KEY, JSON.stringify(value))
+      } else {
+        window.localStorage.removeItem(TURN_STORAGE_KEY)
+      }
+    } catch {
+      // 隐私模式下可能不可写
+    }
+  },
+  { deep: true }
+)
+
+const STUN_SELECTED_KEY = 'p2p-stun-selected-v1'
+const STUN_CUSTOM_KEY = 'p2p-stun-custom-v1'
+
+function loadStunSelection(): string[] {
+  const raw = readStorage(STUN_SELECTED_KEY, '')
+  if (!raw) return [...DEFAULT_STUN_IDS]
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return [...DEFAULT_STUN_IDS]
+    const valid = parsed.filter(
+      (id): id is string => typeof id === 'string' && STUN_SERVERS.some((server) => server.id === id)
+    )
+    return valid.length ? valid : [...DEFAULT_STUN_IDS]
+  } catch {
+    return [...DEFAULT_STUN_IDS]
+  }
+}
+
+const stunSelected = ref<string[]>(loadStunSelection())
+const stunCustom = ref(readStorage(STUN_CUSTOM_KEY, ''))
+
+watch(
+  stunSelected,
+  (value) => {
+    try {
+      window.localStorage.setItem(STUN_SELECTED_KEY, JSON.stringify(value))
+    } catch {
+      // 隐私模式下可能不可写
+    }
+  },
+  { deep: true }
+)
+
+watch(stunCustom, (value) => {
+  try {
+    if (value.trim()) {
+      window.localStorage.setItem(STUN_CUSTOM_KEY, value)
+    } else {
+      window.localStorage.removeItem(STUN_CUSTOM_KEY)
+    }
+  } catch {
+    // 隐私模式下可能不可写
+  }
+})
+
+const domesticStunServers = STUN_SERVERS.filter((server) => server.region === 'cn')
+const globalStunServers = STUN_SERVERS.filter((server) => server.region === 'global')
+const stunUrls = computed(() => resolveStunUrls(stunSelected.value, stunCustom.value))
+const stunCustomInvalid = computed(
+  () => stunCustom.value.trim().length > 0 && normalizeStunUrls(stunCustom.value).length === 0
+)
+
+function stunHost(url: string): string {
+  return url.replace(/^stuns?:/i, '')
+}
+
+function stunOptionLabel(server: StunServer): string {
+  return `${server.label} · ${stunHost(server.url)}`
+}
+
+function applyStunPreset(id: StunPresetId): void {
+  const preset = STUN_PRESETS.find((item) => item.id === id)
+  if (preset) stunSelected.value = [...preset.ids]
+}
+
+watch([stunSelected, stunCustom, turnConfig], () => {
+  selfTest.value = null
+}, { deep: true })
+
+function buildIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = stunUrls.value.map((url) => ({ urls: url }))
+  const urls = turnConfig.value.urls
+    .split(/[\s,;]+/)
+    .map((item) => item.trim())
+    .filter((item) => /^turns?:/i.test(item))
+  if (!urls.length) return servers
+  const server: RTCIceServer = { urls }
+  const username = turnConfig.value.username.trim()
+  if (username) {
+    server.username = username
+    server.credential = turnConfig.value.credential
+  }
+  servers.push(server)
+  return servers
+}
+
+const publicCandidateCount = computed(() => {
+  const summary = candidateSummary.value
+  return summary ? summary.srflx + summary.prflx + summary.relay : 0
+})
+const hasPublicCandidate = computed(() => publicCandidateCount.value > 0)
+const symmetricNatLikely = computed(
+  () => (candidateSummary.value?.srflxEndpoints.length ?? 0) >= 2
+)
+const networkReport = computed(() => {
+  const summary = candidateSummary.value
+  if (!summary) return ''
+  const parts = [`局域网 ${summary.host}`]
+  if (summary.srflx) parts.push(`公网 ${summary.srflx}`)
+  if (summary.prflx) parts.push(`反射 ${summary.prflx}`)
+  if (summary.relay) parts.push(`中继 ${summary.relay}`)
+  return parts.join(' · ')
+})
 const myLabel = computed(() => nickname.value.trim() || '我')
 const peerLabel = computed(() => peerName.value.trim() || '对方')
 const chunkSizeLabel = computed(() => formatBytes(chunkSize.value, 0))
@@ -1358,33 +1722,207 @@ function onDataMessage(event: MessageEvent) {
   }
 }
 
-function waitForIceGathering(peer: RTCPeerConnection, timeoutMs: number): Promise<void> {
+function sdpHasPublicCandidate(sdp?: string): boolean {
+  if (!sdp) return false
+  const summary = summarizeCandidates(sdp)
+  return summary.srflx + summary.prflx + summary.relay > 0
+}
+
+function sdpHasRelayCandidate(sdp?: string): boolean {
+  if (!sdp) return false
+  return summarizeCandidates(sdp).relay > 0
+}
+
+/**
+ * 等 ICE 收集。
+ * - 拿到公网 / 中继地址后，至少再等 minMs 让其他 STUN 返回；
+ * - 一个公网地址都没有时，最多等 maxMs，避免慢速 STUN 被过早截断；
+ * - 集齐（complete）就立即结束。
+ */
+function waitForIceGathering(
+  peer: RTCPeerConnection,
+  options: { minMs: number; maxMs: number; requireRelay?: boolean; onSlow?: () => void }
+): Promise<void> {
   if (peer.iceGatheringState === 'complete') return Promise.resolve()
+  const { minMs, maxMs, requireRelay = false, onSlow } = options
+  const startedAt = Date.now()
   return new Promise<void>((resolve) => {
     let finished = false
-    let timer: number | undefined
-    const onChange = () => {
-      if (peer.iceGatheringState === 'complete') finish()
-    }
+    let publicSeen = sdpHasPublicCandidate(peer.localDescription?.sdp)
+    let relaySeen = sdpHasRelayCandidate(peer.localDescription?.sdp)
+    let pollTimer: number | undefined
+    let slowTimer: number | undefined
+    let hardTimer: number | undefined
+
     const finish = () => {
       if (finished) return
       finished = true
-      if (timer !== undefined) clearTimeout(timer)
-      peer.removeEventListener('icegatheringstatechange', onChange)
+      if (pollTimer !== undefined) clearInterval(pollTimer)
+      if (slowTimer !== undefined) clearTimeout(slowTimer)
+      if (hardTimer !== undefined) clearTimeout(hardTimer)
+      peer.removeEventListener('icegatheringstatechange', onStateChange)
+      peer.removeEventListener('icecandidate', onCandidate)
       resolve()
     }
-    peer.addEventListener('icegatheringstatechange', onChange)
-    timer = window.setTimeout(finish, timeoutMs)
+
+    const check = () => {
+      if (finished) return
+      const sdp = peer.localDescription?.sdp
+      if (!publicSeen) publicSeen = sdpHasPublicCandidate(sdp)
+      if (!relaySeen) relaySeen = sdpHasRelayCandidate(sdp)
+      if (peer.iceGatheringState === 'complete') return finish()
+      const elapsed = Date.now() - startedAt
+      // 配了 TURN 就等中继地址，否则只等公网地址
+      const ready = requireRelay ? relaySeen : publicSeen
+      if (ready && elapsed >= minMs) return finish()
+      if (elapsed >= maxMs) return finish()
+    }
+
+    const onStateChange = () => check()
+    const onCandidate = () => check()
+
+    peer.addEventListener('icegatheringstatechange', onStateChange)
+    peer.addEventListener('icecandidate', onCandidate)
+    pollTimer = window.setInterval(check, 150)
+    slowTimer = window.setTimeout(() => {
+      const ready = requireRelay ? relaySeen : publicSeen
+      if (!finished && !ready) onSlow?.()
+    }, ICE_SLOW_HINT)
+    hardTimer = window.setTimeout(finish, maxMs)
+    check()
   })
 }
 
 function createPeer(): RTCPeerConnection {
   return new RTCPeerConnection({
-    iceServers: ICE_SERVERS,
+    iceServers: buildIceServers(),
     iceTransportPolicy: 'all',
     bundlePolicy: 'balanced',
     iceCandidatePoolSize: 0
   })
+}
+
+function probeStunServer(url: string): Promise<StunProbeResult> {
+  return new Promise((resolve) => {
+    let settled = false
+    let pc: RTCPeerConnection | null = null
+    const started = performance.now()
+    const timer = window.setTimeout(() => finish(false), 4000)
+
+    function finish(ok: boolean) {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      if (pc) {
+        pc.onicecandidate = null
+        pc.onicegatheringstatechange = null
+        pc.close()
+        pc = null
+      }
+      resolve({ url, ok, latencyMs: ok ? Math.round(performance.now() - started) : null })
+    }
+
+    try {
+      pc = new RTCPeerConnection({ iceServers: [{ urls: url }] })
+      pc.createDataChannel('probe')
+      pc.onicecandidate = (event) => {
+        const type = event.candidate?.type
+        if (type === 'srflx' || type === 'relay') finish(true)
+      }
+      pc.onicegatheringstatechange = () => {
+        if (pc?.iceGatheringState === 'complete') finish(false)
+      }
+      void pc
+        .createOffer()
+        .then((offer) => (pc ? pc.setLocalDescription(offer) : undefined))
+        .catch(() => finish(false))
+    } catch {
+      finish(false)
+    }
+  })
+}
+
+function fallbackCopy(text: string): boolean {
+  try {
+    const textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(textarea)
+    return ok
+  } catch {
+    return false
+  }
+}
+
+async function copyDiagnostics() {
+  const test = selfTest.value
+  if (!test) return
+  const lines = [
+    `P2P 网络诊断 ${new Date().toLocaleString()}`,
+    `UA: ${navigator.userAgent}`,
+    `secureContext: ${window.isSecureContext}`,
+    `STUN: ${stunUrls.value.length} 个`,
+    ...test.stuns.map(
+      (probe) => `${probe.ok ? '✓' : '✗'} ${probe.url}${probe.ok ? ` ${probe.latencyMs}ms` : ''}`
+    ),
+    `TURN: ${turnEnabled.value ? '已配置' : '未配置'}`,
+    `候选: ${test.report}`,
+    `结论: ${test.ok ? (test.symmetric ? '疑似对称 NAT' : '公网映射正常') : '未拿到公网地址'}`
+  ]
+  const text = lines.join('\n')
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('诊断信息已复制')
+  } catch {
+    if (fallbackCopy(text)) ElMessage.success('诊断信息已复制')
+    else ElMessage.warning('复制失败，请手动截图')
+  }
+}
+
+async function runSelfTest() {
+  if (testingNetwork.value || !supported.value) return
+  testingNetwork.value = true
+  selfTest.value = null
+  const stunProbes = Promise.all(stunUrls.value.map((url) => probeStunServer(url)))
+  let probe: RTCPeerConnection | null = null
+  try {
+    probe = new RTCPeerConnection({ iceServers: buildIceServers() })
+    probe.createDataChannel('probe')
+    await probe.setLocalDescription(await probe.createOffer())
+    await waitForIceGathering(probe, {
+      minMs: ICE_GATHER_MIN,
+      maxMs: ICE_GATHER_MAX,
+      requireRelay: turnEnabled.value
+    })
+    const summary = summarizeCandidates(probe.localDescription?.sdp || '')
+    const exitIp = summary.publicAddresses[0] || ''
+    const report = [
+      `局域网 ${summary.host}`,
+      summary.srflx ? `公网 ${summary.srflx}` : '',
+      summary.prflx ? `反射 ${summary.prflx}` : '',
+      summary.relay ? `中继 ${summary.relay}` : ''
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    const stuns = await stunProbes
+    selfTest.value = {
+      ok: summary.srflx + summary.prflx + summary.relay > 0,
+      symmetric: summary.srflxEndpoints.length >= 2,
+      relay: summary.relay > 0,
+      exitIp,
+      report,
+      stuns
+    }
+  } catch (error) {
+    ElMessage.error(`网络自检失败：${errorMessage(error)}`)
+  } finally {
+    probe?.close()
+    testingNetwork.value = false
+  }
 }
 
 function clearConnectTimer() {
@@ -1407,8 +1945,14 @@ function startWatchdog() {
     if (stage.value === 'connected' || stage.value === 'failed' || !pc) return
     failWith(
       'P2P 直连超时',
-      '15 秒内没有建立连接。常见原因是对称型 NAT、公司 / 校园网防火墙拦截了 UDP 直连。',
-      '建议双方连接同一 Wi-Fi，或一方切换手机热点后重新生成连接码；如果仍然失败，说明当前网络环境限制了 P2P，只能改用其他传输方式。'
+      symmetricNatLikely.value
+        ? '25 秒内没有建立连接，检测到疑似对称型 NAT，仅靠 STUN 很难打洞成功。'
+        : hasPublicCandidate.value
+          ? '25 秒内没有建立连接。常见原因是对称型 NAT、公司 / 校园网防火墙拦截了 UDP 直连。'
+          : '本机没有拿到公网地址，双方不在同一网络时无法直连。',
+      hasPublicCandidate.value
+        ? '建议双方连接同一 Wi-Fi，或一方切换手机热点后重新生成连接码；如果双方都在严格 NAT 后，请在“高级设置”里配置 TURN 中继服务器。'
+        : '当前网络可能封锁了 UDP / STUN。请换用手机热点，或在“高级设置”里配置 TURN 中继服务器后重试。'
     )
   }, CONNECT_TIMEOUT)
 }
@@ -1535,8 +2079,12 @@ function attachPcHandlers(peer: RTCPeerConnection, generation: number) {
       } else {
         failWith(
           'P2P 直连失败',
-          '双方网络无法建立直连，常见于对称型 NAT、公司严格内网防火墙或校园网隔离。',
-          '建议双方连接同一 Wi-Fi，或一方切换手机热点后点击“重置配对”重试；仍失败则说明当前网络限制了 P2P。'
+          hasPublicCandidate.value
+            ? '双方网络无法建立直连，常见于对称型 NAT、公司严格内网防火墙或校园网隔离。'
+            : '本机只收集到局域网地址，跨网络无法直连。',
+          hasPublicCandidate.value
+            ? '建议双方连接同一 Wi-Fi，或一方切换手机热点后点击“重置配对”重试；也可以在“高级设置”里配置 TURN 中继。'
+            : '请检查当前网络是否封锁 UDP，或配置 TURN 中继后再试。'
         )
       }
     } else if (state === 'disconnected') {
@@ -1601,6 +2149,13 @@ function revokeMessageUrls() {
   }
 }
 
+async function openNetworkSettings() {
+  await resetPairing(false)
+  showTurnSettings.value = true
+  await nextTick()
+  turnSectionRef.value?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+}
+
 async function resetPairing(ask = true) {
   if (ask && (stage.value === 'connected' || hasActiveTransfer())) {
     try {
@@ -1633,6 +2188,7 @@ async function resetPairing(ask = true) {
   joinInput.value = ''
   peerName.value = ''
   iceCandidateCount.value = 0
+  candidateSummary.value = null
   statusText.value = '正在穿透 NAT / 防火墙…'
   if (shouldClearQuery) void router.replace({ path: '/p2p' })
 }
@@ -1643,6 +2199,7 @@ async function createInvite() {
   try {
     closePeer()
     messages.value = []
+    candidateSummary.value = null
     peerGeneration += 1
     const generation = peerGeneration
     const peer = createPeer()
@@ -1657,13 +2214,25 @@ async function createInvite() {
     const offer = await peer.createOffer()
     await peer.setLocalDescription(offer)
     statusText.value = '正在收集 ICE 候选地址…'
-    await waitForIceGathering(peer, ICE_GATHER_TIMEOUT)
+    await waitForIceGathering(peer, {
+      minMs: ICE_GATHER_MIN,
+      maxMs: ICE_GATHER_MAX,
+      requireRelay: turnEnabled.value,
+      onSlow: () => {
+        statusText.value = turnEnabled.value
+          ? '正在等待 TURN 中继分配地址…'
+          : 'STUN 响应较慢，正在等待公网地址…'
+      }
+    })
 
     const sdp = slimSdp(peer.localDescription?.sdp || '')
     if (!sdp) throw new Error('浏览器没有生成本地 SDP')
     iceCandidateCount.value = countIceCandidates(sdp)
+    candidateSummary.value = summarizeCandidates(sdp)
     if (!iceCandidateCount.value) {
       ElMessage.warning('没有收集到可用的 ICE 候选地址，可能只能在同一局域网内连接')
+    } else if (!hasPublicCandidate.value) {
+      ElMessage.warning('没有拿到公网地址，跨网络可能无法直连')
     }
 
     const code = await encodeSignal({
@@ -1695,6 +2264,7 @@ async function handleJoin(raw: string) {
     }
 
     closePeer()
+    candidateSummary.value = null
     peerGeneration += 1
     const generation = peerGeneration
     const peer = createPeer()
@@ -1708,11 +2278,24 @@ async function handleJoin(raw: string) {
     const answer = await peer.createAnswer()
     await peer.setLocalDescription(answer)
     statusText.value = '正在收集 ICE 候选地址…'
-    await waitForIceGathering(peer, ICE_GATHER_TIMEOUT)
+    await waitForIceGathering(peer, {
+      minMs: ICE_GATHER_MIN,
+      maxMs: ICE_GATHER_MAX,
+      requireRelay: turnEnabled.value,
+      onSlow: () => {
+        statusText.value = turnEnabled.value
+          ? '正在等待 TURN 中继分配地址…'
+          : 'STUN 响应较慢，正在等待公网地址…'
+      }
+    })
 
     const sdp = slimSdp(peer.localDescription?.sdp || '')
     if (!sdp) throw new Error('浏览器没有生成本地 SDP')
     iceCandidateCount.value = countIceCandidates(sdp)
+    candidateSummary.value = summarizeCandidates(sdp)
+    if (!hasPublicCandidate.value) {
+      ElMessage.warning('没有拿到公网地址，跨网络可能无法直连')
+    }
 
     answerCode.value = await encodeSignal({
       k: 'answer',
@@ -2007,6 +2590,222 @@ onBeforeUnmount(() => {
   margin-bottom: 2px;
   font-size: 13px;
   color: #303133;
+}
+
+.net-tools {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed #e4e7ed;
+}
+
+.net-tools-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.net-tools-hint {
+  font-size: 12px;
+  color: var(--p2p-muted);
+}
+
+.stun-select {
+  width: 100%;
+}
+
+.stun-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.stun-presets .el-button + .el-button {
+  margin-left: 0;
+}
+
+.stun-custom-label {
+  margin-top: 14px;
+}
+
+.stun-note {
+  margin: 6px 0 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--p2p-muted);
+}
+
+.stun-active {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  max-height: 76px;
+  margin-top: 8px;
+  overflow-y: auto;
+}
+
+.stun-active-label {
+  font-size: 11px;
+  color: #606266;
+}
+
+.stun-active .net-chip {
+  padding: 1px 6px;
+  font-size: 10px;
+}
+
+.net-tools :deep(.el-alert) {
+  margin-top: 10px;
+}
+
+.stun-probe-box {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid #ebeef5;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+
+.stun-probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: #606266;
+}
+
+.stun-probe-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.stun-probe-item {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: #f0f9eb;
+  color: #529b2e;
+  font-size: 10px;
+}
+
+.stun-probe-item.down {
+  background: #fdf0f0;
+  color: #c45656;
+}
+
+.stun-probe-item em {
+  font-style: normal;
+  opacity: 0.75;
+}
+
+.advanced-toggle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  margin-top: 10px;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: #606266;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.advanced-toggle:hover {
+  color: #409eff;
+}
+
+.chev {
+  transition: transform 0.2s;
+}
+
+.chev.open {
+  transform: rotate(180deg);
+}
+
+.turn-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px;
+  border: 1px solid var(--p2p-border);
+  border-radius: 10px;
+  background: #f7f9fc;
+}
+
+.turn-row {
+  display: flex;
+  gap: 8px;
+}
+
+.turn-row .el-input {
+  flex: 1;
+}
+
+.turn-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--p2p-muted);
+}
+
+.net-report {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #606266;
+}
+
+.net-report-label {
+  font-weight: 600;
+}
+
+.net-chip {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #eef3fb;
+  color: #41648f;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.net-warn {
+  margin: 6px 0 0;
+  color: #b25252;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.failure-net {
+  margin: 0 auto 10px;
+  font-size: 12px;
+  color: #8a6d3b;
+}
+
+.failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.failure-actions .el-button + .el-button {
+  margin-left: 0;
 }
 
 .guide-grid {

@@ -98,6 +98,61 @@ export function isUsableSdp(sdp: string): boolean {
   )
 }
 
+/** 各类 ICE 候选的数量，用来判断当前网络能否跨公网直连 */
+export interface CandidateSummary {
+  host: number
+  srflx: number
+  prflx: number
+  relay: number
+  /** 服务器反射 / 中继候选里出现的公网地址（去重） */
+  publicAddresses: string[]
+  /** srflx 候选的 address:port（去重）；出现多个说明不同 STUN 看到的映射端口不同 */
+  srflxEndpoints: string[]
+}
+
+/**
+ * 解析 SDP 中的候选类型。
+ * 只有 host 说明 STUN 没拿到公网映射，跨网络基本连不上。
+ */
+export function summarizeCandidates(sdp: string): CandidateSummary {
+  const summary: CandidateSummary = {
+    host: 0,
+    srflx: 0,
+    prflx: 0,
+    relay: 0,
+    publicAddresses: [],
+    srflxEndpoints: []
+  }
+  if (!sdp) return summary
+  for (const line of sdp.split(/\r?\n/)) {
+    const text = line.trim()
+    if (!text.startsWith('a=candidate:')) continue
+    const parts = text.slice('a=candidate:'.length).split(/\s+/)
+    const typeIndex = parts.indexOf('typ')
+    if (typeIndex < 0) continue
+    const type = parts[typeIndex + 1]
+    if (type === 'host') summary.host += 1
+    else if (type === 'srflx') summary.srflx += 1
+    else if (type === 'prflx') summary.prflx += 1
+    else if (type === 'relay') summary.relay += 1
+    else continue
+
+    if (type === 'srflx' || type === 'relay') {
+      const address = parts[4]
+      if (address && address !== '0.0.0.0' && !summary.publicAddresses.includes(address)) {
+        summary.publicAddresses.push(address)
+      }
+      if (type === 'srflx') {
+        const endpoint = `${address}:${parts[5] || ''}`
+        if (address && address !== '0.0.0.0' && !summary.srflxEndpoints.includes(endpoint)) {
+          summary.srflxEndpoints.push(endpoint)
+        }
+      }
+    }
+  }
+  return summary
+}
+
 /** 统计 SDP 中的 ICE 候选数量（用于界面提示） */
 export function countIceCandidates(sdp: string): number {
   if (!sdp) return 0
