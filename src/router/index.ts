@@ -118,6 +118,12 @@ const routes: RouteRecordRaw[] = [
         name: 'Mortgage',
         component: () => import('../views/MortgageView.vue'),
         meta: { title: '房贷助手' }
+      },
+      {
+        path: 'p2p',
+        name: 'P2PFile',
+        component: () => import('../views/P2PFileView.vue'),
+        meta: { title: '聊天 + 文件直传' }
       }
     ]
   }

@@ -96,6 +96,10 @@
             <el-icon><Coin /></el-icon>
             <template #title>房贷助手</template>
           </el-menu-item>
+          <el-menu-item index="/p2p">
+            <el-icon><Connection /></el-icon>
+            <template #title>聊天 + 文件直传</template>
+          </el-menu-item>
         </el-menu>
       </el-aside>
       <!-- 遮罩层 -->
@@ -201,6 +205,10 @@
             <el-icon><Coin /></el-icon>
             <template #title>房贷助手</template>
           </el-menu-item>
+          <el-menu-item index="/p2p">
+            <el-icon><Connection /></el-icon>
+            <template #title>聊天 + 文件直传</template>
+          </el-menu-item>
         </el-menu>
       </el-aside>
 
@@ -226,7 +234,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { House, Files, Document, EditPen, DataAnalysis, Key, Grid, Odometer, Van, Coin, Iphone, Picture, Tickets, Aim } from '@element-plus/icons-vue'
+import { House, Files, Document, EditPen, DataAnalysis, Key, Grid, Odometer, Van, Coin, Iphone, Picture, Tickets, Aim, Connection } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const isCollapse = ref(false)
@@ -283,6 +291,7 @@ const currentTitle = computed(() => {
     '/stream-merge': 'LLM 流式整理',
     '/bitmap': '图片转点阵',
     '/mortgage': '房贷助手',
+    '/p2p': '聊天 + 文件直传',
     '/brick-assistant': '砖了个砖助手',
     '/gobang': '五子棋',
     '/game24': '24 点',

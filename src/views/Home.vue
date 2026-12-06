@@ -130,6 +130,12 @@ const tools = [
     title: '房贷助手',
     description: '计算月供、剩余利息与提前还款节省金额',
     icon: 'Coin'
+  },
+  {
+    path: '/p2p',
+    title: '聊天 + 文件直传',
+    description: '纯前端 P2P：手动交换一次口令，直接聊天和传文件，不经过服务器',
+    icon: 'Connection'
   }
 ]
 </script>
