@@ -3,6 +3,7 @@ import {
   STUN_PRESETS,
   STUN_SERVERS,
   normalizeStunUrls,
+  parseStunHostList,
   resolveStunUrls
 } from '../utils/stun-servers'
 
@@ -77,10 +78,50 @@ describe('normalizeStunUrls', () => {
   })
 })
 
+describe('parseStunHostList', () => {
+  it('parses host:port lines and skips invalid or duplicate entries', () => {
+    const servers = parseStunHostList(
+      [
+        'stun.example-a.net:3478',
+        'stun.example-b.net:3478',
+        'stun.example-a.net:3478',
+        'stun.cloudflare.com:3478',
+        'http://bad.example.com:3478',
+        'not-a-host'
+      ].join('\n'),
+      []
+    )
+    expect(servers.map((server) => server.url)).toEqual([
+      'stun:stun.example-a.net:3478',
+      'stun:stun.example-b.net:3478',
+      'stun:stun.cloudflare.com:3478'
+    ])
+    expect(servers[0].id).toBe('online:stun.example-a.net:3478')
+    expect(servers[0].region).toBe('global')
+    expect(parseStunHostList('stun.cloudflare.com:3478')).toEqual([])
+  })
+})
+
 describe('resolveStunUrls', () => {
+  it('resolves dynamically loaded servers', () => {
+    expect(
+      resolveStunUrls(
+        ['online:stun.bethesda.net:3478'],
+        '',
+        [
+          {
+            id: 'online:stun.bethesda.net:3478',
+            label: 'stun.bethesda.net:3478',
+            region: 'global',
+            url: 'stun:stun.bethesda.net:3478'
+          }
+        ]
+      )
+    ).toEqual(['stun:stun.bethesda.net:3478'])
+  })
   it('merges selected catalog entries and custom input in order', () => {
-    expect(resolveStunUrls(['miwifi', 'nope'], 'stun:custom.example.com')).toEqual([
-      'stun:stun.miwifi.com:3478',
+    expect(resolveStunUrls(['bilibili', 'nope'], 'stun:custom.example.com')).toEqual([
+      'stun:stun.chat.bilibili.com:3478',
       'stun:custom.example.com:3478'
     ])
   })

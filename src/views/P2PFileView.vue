@@ -145,17 +145,41 @@
                     :value="server.id"
                   />
                 </el-option-group>
+                <el-option-group
+                  v-if="onlineStunServers.length"
+                  :label="`GitHub 在线（${onlineStunServers.length}）`"
+                >
+                  <el-option
+                    v-for="server in onlineStunServers"
+                    :key="server.id"
+                    :label="stunOptionLabel(server)"
+                    :value="server.id"
+                  />
+                </el-option-group>
               </el-select>
               <div class="stun-presets">
                 <el-button
-                  v-for="preset in STUN_PRESETS"
+                  v-for="preset in stunPresets"
                   :key="preset.id"
                   size="small"
                   @click="applyStunPreset(preset.id)"
                 >
                   {{ preset.label }}
                 </el-button>
+                <el-button
+                  v-if="onlineStunServers.length"
+                  size="small"
+                  @click="selectOnlineStun"
+                >
+                  选在线（{{ onlineStunServers.length }}）
+                </el-button>
+                <el-button size="small" :loading="loadingOnlineStun" @click="loadOnlineStun">
+                  {{ onlineStunServers.length ? '刷新在线节点' : '加载在线节点' }}
+                </el-button>
               </div>
+              <p v-if="onlineStunStatus" class="stun-online-status">
+                在线列表缓存于 {{ onlineStunStatus }}，共 {{ onlineStunServers.length }} 个
+              </p>
               <label class="field-label stun-custom-label">自定义 STUN（可选）</label>
               <el-input
                 v-model="stunCustom"
@@ -164,7 +188,9 @@
                 placeholder="每行一个，例如 stun:stun.example.com:3478"
               />
               <p class="stun-note">
-                自定义地址会和上面勾选的服务器一起使用；不同网络能连通的节点不同，改完可点“网络自检”验证。
+                国内公共 STUN 大多已停用，目前仅哔哩哔哩较稳定；国际节点需网络可达。点“加载在线节点”会访问
+                <a href="https://github.com/pradt2/always-online-stun" target="_blank" rel="noopener noreferrer">always-online-stun</a>
+                （每小时刷新）并把结果缓存在本地。也可以手动复制节点到上方自定义框。
               </p>
               <p v-if="stunCustomInvalid" class="net-warn">
                 自定义 STUN 格式无法识别，已忽略；请填写 stun:host:port。
@@ -176,6 +202,9 @@
                 <span class="stun-active-label">当前 {{ stunUrls.length }} 个</span>
                 <span v-for="url in stunUrls" :key="url" class="net-chip">{{ stunHost(url) }}</span>
               </div>
+              <p v-if="stunUrls.length > 20" class="stun-note">
+                已选择 {{ stunUrls.length }} 个节点，建连会明显变慢；建议只保留 5–10 个。
+              </p>
 
               <div class="net-tools-row">
                 <el-button size="small" :loading="testingNetwork" @click="runSelfTest">
@@ -644,6 +673,7 @@ import {
   STUN_PRESETS,
   STUN_SERVERS,
   normalizeStunUrls,
+  parseStunHostList,
   resolveStunUrls
 } from '../utils/stun-servers'
 import type { StunPresetId, StunServer } from '../utils/stun-servers'
@@ -855,6 +885,58 @@ watch(
 
 const STUN_SELECTED_KEY = 'p2p-stun-selected-v1'
 const STUN_CUSTOM_KEY = 'p2p-stun-custom-v1'
+const STUN_ONLINE_KEY = 'p2p-stun-online-v1'
+const ONLINE_STUN_URL =
+  'https://raw.githubusercontent.com/pradt2/always-online-stun/master/valid_nat_testing_hosts.txt'
+
+interface OnlineStunCache {
+  at: number
+  servers: StunServer[]
+}
+
+function loadOnlineStunCache(): OnlineStunCache {
+  try {
+    const raw = window.localStorage.getItem(STUN_ONLINE_KEY)
+    if (!raw) return { at: 0, servers: [] }
+    const parsed = JSON.parse(raw) as { at?: unknown; servers?: unknown }
+    const at = typeof parsed.at === 'number' ? parsed.at : 0
+    const servers: StunServer[] = []
+    if (Array.isArray(parsed.servers)) {
+      for (const item of parsed.servers) {
+        if (!item || typeof item !== 'object') continue
+        const server = item as Partial<StunServer>
+        if (typeof server.id !== 'string' || typeof server.url !== 'string') continue
+        if (!server.url.startsWith('stun:')) continue
+        servers.push({
+          id: server.id,
+          label: typeof server.label === 'string' ? server.label : server.url.slice(5),
+          region: 'global',
+          url: server.url
+        })
+        if (servers.length >= 100) break
+      }
+    }
+    return { at, servers }
+  } catch {
+    return { at: 0, servers: [] }
+  }
+}
+
+const onlineCache = loadOnlineStunCache()
+const onlineStunServers = ref<StunServer[]>(onlineCache.servers)
+const onlineStunFetchedAt = ref(onlineCache.at)
+const loadingOnlineStun = ref(false)
+const allStunServers = computed(() => [...STUN_SERVERS, ...onlineStunServers.value])
+const stunPresets = computed(() =>
+  STUN_PRESETS.map((preset) =>
+    preset.id === 'all'
+      ? { ...preset, ids: allStunServers.value.map((server) => server.id) }
+      : preset
+  )
+)
+const onlineStunStatus = computed(() =>
+  onlineStunFetchedAt.value ? new Date(onlineStunFetchedAt.value).toLocaleString() : ''
+)
 
 function loadStunSelection(): string[] {
   const raw = readStorage(STUN_SELECTED_KEY, '')
@@ -863,7 +945,8 @@ function loadStunSelection(): string[] {
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return [...DEFAULT_STUN_IDS]
     const valid = parsed.filter(
-      (id): id is string => typeof id === 'string' && STUN_SERVERS.some((server) => server.id === id)
+      (id): id is string =>
+        typeof id === 'string' && allStunServers.value.some((server) => server.id === id)
     )
     return valid.length ? valid : [...DEFAULT_STUN_IDS]
   } catch {
@@ -898,9 +981,30 @@ watch(stunCustom, (value) => {
   }
 })
 
+watch(
+  [onlineStunServers, onlineStunFetchedAt],
+  () => {
+    try {
+      if (onlineStunServers.value.length) {
+        window.localStorage.setItem(
+          STUN_ONLINE_KEY,
+          JSON.stringify({ at: onlineStunFetchedAt.value, servers: onlineStunServers.value })
+        )
+      } else {
+        window.localStorage.removeItem(STUN_ONLINE_KEY)
+      }
+    } catch {
+      // 隐私模式下可能不可写
+    }
+  },
+  { deep: true }
+)
+
 const domesticStunServers = STUN_SERVERS.filter((server) => server.region === 'cn')
 const globalStunServers = STUN_SERVERS.filter((server) => server.region === 'global')
-const stunUrls = computed(() => resolveStunUrls(stunSelected.value, stunCustom.value))
+const stunUrls = computed(() =>
+  resolveStunUrls(stunSelected.value, stunCustom.value, onlineStunServers.value)
+)
 const stunCustomInvalid = computed(
   () => stunCustom.value.trim().length > 0 && normalizeStunUrls(stunCustom.value).length === 0
 )
@@ -910,12 +1014,40 @@ function stunHost(url: string): string {
 }
 
 function stunOptionLabel(server: StunServer): string {
-  return `${server.label} · ${stunHost(server.url)}`
+  const host = stunHost(server.url)
+  return server.label === host ? host : `${server.label} · ${host}`
 }
 
 function applyStunPreset(id: StunPresetId): void {
-  const preset = STUN_PRESETS.find((item) => item.id === id)
+  const preset = stunPresets.value.find((item) => item.id === id)
   if (preset) stunSelected.value = [...preset.ids]
+}
+
+function selectOnlineStun(): void {
+  if (!onlineStunServers.value.length) return
+  stunSelected.value = Array.from(
+    new Set([...stunSelected.value, ...onlineStunServers.value.map((server) => server.id)])
+  )
+}
+
+async function loadOnlineStun(): Promise<void> {
+  if (loadingOnlineStun.value) return
+  loadingOnlineStun.value = true
+  try {
+    const response = await fetch(ONLINE_STUN_URL, { cache: 'no-store' })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const servers = parseStunHostList(await response.text(), STUN_SERVERS)
+    if (!servers.length) throw new Error('empty list')
+    onlineStunServers.value = servers
+    onlineStunFetchedAt.value = Date.now()
+    const available = new Set([...STUN_SERVERS, ...servers].map((server) => server.id))
+    stunSelected.value = stunSelected.value.filter((id) => available.has(id))
+    ElMessage.success(`已加载 ${servers.length} 个在线节点，点“选在线”或展开下拉勾选`)
+  } catch {
+    ElMessage.warning('无法访问 GitHub 在线列表；可手动复制节点到自定义 STUN')
+  } finally {
+    loadingOnlineStun.value = false
+  }
 }
 
 watch([stunSelected, stunCustom, turnConfig], () => {
@@ -944,9 +1076,7 @@ const publicCandidateCount = computed(() => {
   return summary ? summary.srflx + summary.prflx + summary.relay : 0
 })
 const hasPublicCandidate = computed(() => publicCandidateCount.value > 0)
-const symmetricNatLikely = computed(
-  () => (candidateSummary.value?.srflxEndpoints.length ?? 0) >= 2
-)
+const symmetricNatLikely = computed(() => candidateSummary.value?.symmetric ?? false)
 const networkReport = computed(() => {
   const summary = candidateSummary.value
   if (!summary) return ''
@@ -1911,7 +2041,7 @@ async function runSelfTest() {
     const stuns = await stunProbes
     selfTest.value = {
       ok: summary.srflx + summary.prflx + summary.relay > 0,
-      symmetric: summary.srflxEndpoints.length >= 2,
+      symmetric: summary.symmetric,
       relay: summary.relay > 0,
       exitIp,
       report,
@@ -2627,6 +2757,17 @@ onBeforeUnmount(() => {
 
 .stun-custom-label {
   margin-top: 14px;
+}
+
+.stun-note a {
+  color: var(--el-color-primary);
+  text-decoration: none;
+}
+
+.stun-online-status {
+  margin: 4px 0 0;
+  font-size: 10px;
+  color: #909399;
 }
 
 .stun-note {

@@ -106,8 +106,13 @@ export interface CandidateSummary {
   relay: number
   /** 服务器反射 / 中继候选里出现的公网地址（去重） */
   publicAddresses: string[]
-  /** srflx 候选的 address:port（去重）；出现多个说明不同 STUN 看到的映射端口不同 */
+  /** srflx 候选的 address:port（去重） */
   srflxEndpoints: string[]
+  /**
+   * 同一个本地端口映射出多个公网端口时，才可能是对称 NAT。
+   * 多个网卡 / 多个本地端口各自映射一次不算。
+   */
+  symmetric: boolean
 }
 
 /**
@@ -121,9 +126,11 @@ export function summarizeCandidates(sdp: string): CandidateSummary {
     prflx: 0,
     relay: 0,
     publicAddresses: [],
-    srflxEndpoints: []
+    srflxEndpoints: [],
+    symmetric: false
   }
   if (!sdp) return summary
+  const srflxMappings = new Map<string, Set<string>>()
   for (const line of sdp.split(/\r?\n/)) {
     const text = line.trim()
     if (!text.startsWith('a=candidate:')) continue
@@ -147,9 +154,20 @@ export function summarizeCandidates(sdp: string): CandidateSummary {
         if (address && address !== '0.0.0.0' && !summary.srflxEndpoints.includes(endpoint)) {
           summary.srflxEndpoints.push(endpoint)
         }
+        const raddrIndex = parts.indexOf('raddr')
+        const rportIndex = parts.indexOf('rport')
+        const localAddress = raddrIndex > 0 ? parts[raddrIndex + 1] : ''
+        const localPort = rportIndex > 0 ? parts[rportIndex + 1] : ''
+        if (address && endpoint && localAddress && localPort && localAddress !== '0.0.0.0') {
+          const local = `${localAddress}:${localPort}`
+          const mappings = srflxMappings.get(local) ?? new Set<string>()
+          mappings.add(endpoint)
+          srflxMappings.set(local, mappings)
+        }
       }
     }
   }
+  summary.symmetric = Array.from(srflxMappings.values()).some((endpoints) => endpoints.size >= 2)
   return summary
 }
 

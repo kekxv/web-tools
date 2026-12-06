@@ -53,8 +53,36 @@ describe('P2P 信令编码', () => {
         prflx: 0,
         relay: 1,
         publicAddresses: ['203.0.113.42', '198.51.100.9'],
-        srflxEndpoints: ['203.0.113.42:62000']
+        srflxEndpoints: ['203.0.113.42:62000'],
+        symmetric: false
       })
+    })
+
+    it('同一个本地端口映射到多个公网端口时才算对称 NAT', () => {
+      const sdp = [
+        'a=candidate:1 1 udp 1677729535 203.0.113.42 62000 typ srflx raddr 192.168.1.23 rport 51820',
+        'a=candidate:2 1 udp 1677729535 203.0.113.42 62001 typ srflx raddr 192.168.1.23 rport 51820'
+      ].join('\r\n')
+      const summary = summarizeCandidates(sdp)
+      expect(summary.srflxEndpoints).toEqual(['203.0.113.42:62000', '203.0.113.42:62001'])
+      expect(summary.symmetric).toBe(true)
+    })
+
+    it('多个本地端口或网卡各自映射一次不算对称 NAT', () => {
+      const sdp = [
+        'a=candidate:1 1 udp 1677729535 203.0.113.42 62000 typ srflx raddr 192.168.1.23 rport 51820',
+        'a=candidate:2 1 udp 1677729535 203.0.113.42 62001 typ srflx raddr 192.168.1.23 rport 51821',
+        'a=candidate:3 1 udp 1677729535 203.0.113.43 62002 typ srflx raddr 10.0.0.8 rport 51820'
+      ].join('\r\n')
+      expect(summarizeCandidates(sdp).symmetric).toBe(false)
+    })
+
+    it('缺少 raddr/rport 时不误判对称 NAT', () => {
+      const sdp = [
+        'a=candidate:1 1 udp 1677729535 203.0.113.42 62000 typ srflx',
+        'a=candidate:2 1 udp 1677729535 203.0.113.42 62001 typ srflx'
+      ].join('\r\n')
+      expect(summarizeCandidates(sdp).symmetric).toBe(false)
     })
 
     it('只有局域网候选时公网地址为空', () => {
@@ -68,7 +96,8 @@ describe('P2P 信令编码', () => {
         prflx: 0,
         relay: 0,
         publicAddresses: [],
-        srflxEndpoints: []
+        srflxEndpoints: [],
+        symmetric: false
       })
     })
   })
