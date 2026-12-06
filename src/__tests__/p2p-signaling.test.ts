@@ -179,6 +179,30 @@ describe('P2P 信令编码', () => {
       expect(code.length).toBeLessThan(bytesToBase64Url(naive).length)
     })
 
+    it('应该附带 STUN 列表，过滤 TURN 并限制最多 10 个', async () => {
+      const sdp = slimSdp(SAMPLE_SDP)
+      const stuns = Array.from(
+        { length: 12 },
+        (_, index) => `stun:stun${index}.example.com:3478`
+      )
+      const code = await encodeSignal({
+        k: 'offer',
+        sdp,
+        stun: [...stuns, 'turn:turn.example.com:3478']
+      })
+      const decoded = await decodeSignal(code)
+      expect(decoded.stun).toEqual(stuns.slice(0, 10))
+    })
+
+    it('应该拒绝 STUN 字段格式异常的口令', async () => {
+      const badStun = new TextEncoder().encode(
+        JSON.stringify({ v: 1, k: 'offer', sdp: 'm=application 9 UDP/DTLS/SCTP x', stun: 'bad' })
+      )
+      await expect(
+        decodeSignal(SIGNAL_CODE_PREFIX + bytesToBase64Url(badStun))
+      ).rejects.toThrow(/STUN/)
+    })
+
     it('不含前缀的口令也能解析', async () => {
       const code = await encodeSignal({ k: 'offer', sdp: slimSdp(SAMPLE_SDP) })
       const body = code.slice(SIGNAL_CODE_PREFIX.length)

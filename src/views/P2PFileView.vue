@@ -318,7 +318,7 @@
             :closable="false"
             show-icon
             title="隐私提醒"
-            description="连接码包含双方网络地址与 DTLS 加密指纹。请只发送给你信任的人，不要在公开群聊或论坛里贴出。"
+            description="连接码包含网络地址、STUN 服务器地址与 DTLS 加密指纹（不含 TURN 账号密码）。请只发送给你信任的人，不要在公开群聊或论坛里贴出。"
           />
         </template>
 
@@ -338,6 +338,9 @@
             :title="`连接码已生成 · 已收集 ${iceCandidateCount} 个候选地址 · ${offerCode.length} 个字符`"
             description="推荐直接发送链接；如果聊天工具会截断链接，再发送纯文本连接码作为备用。"
           />
+          <p class="stun-note">
+            连接码会附带本机可用的 STUN 地址（最多 10 个，不含 TURN 账号密码），方便对方复用。
+          </p>
 
           <label class="field-label">推荐：直接发链接</label>
           <div class="copy-row">
@@ -440,6 +443,9 @@
             <span v-else-if="symmetricNatLikely" class="net-warn">
               多个公网映射，疑似对称型 NAT，建议配置 TURN
             </span>
+            <span v-if="peerStunUrls.length" class="net-chip">
+              复用对方 STUN {{ peerStunUrls.length }} 个
+            </span>
           </div>
 
           <div class="waiting-box">
@@ -475,6 +481,18 @@
               <div v-if="networkReport" class="failure-net">
                 本次收集：{{ networkReport }}
                 <template v-if="!hasPublicCandidate"> · 没有公网地址</template>
+                <template v-if="peerStunUrls.length"> · 复用对方 STUN {{ peerStunUrls.length }} 个</template>
+              </div>
+              <div v-if="failure?.code" class="failure-code">
+                <span>错误码</span>
+                <code>{{ failure.code }}</code>
+                <CopyButton
+                  :text="failure.code"
+                  link
+                  show-label
+                  label="复制"
+                  success-message="错误码已复制"
+                />
               </div>
               <div class="failure-hint">{{ failure?.hint }}</div>
               <div class="failure-actions">
@@ -751,6 +769,19 @@ const STREAM_THRESHOLD = 256 * 1024 * 1024
 const ACCEPT_TIMEOUT = 5 * 60_000
 const MAX_MESSAGES = 500
 
+// 100x 环境 / 200x 口令 / 300x 连接 / 400x 对端
+const ERROR_CODES = {
+  peerBye: 'P2P-4001',
+  connectTimeout: 'P2P-3001',
+  iceFailed: 'P2P-3002',
+  dcClosed: 'P2P-3003',
+  handshakeLost: 'P2P-3004',
+  answerFailed: 'P2P-2001',
+  offerEncodeFailed: 'P2P-2002',
+  answerRejected: 'P2P-2003'
+} as const
+type FailureCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES]
+
 const route = useRoute()
 const router = useRouter()
 
@@ -798,6 +829,7 @@ const joinInput = ref('')
 const peerName = ref('')
 const iceCandidateCount = ref(0)
 const candidateSummary = ref<CandidateSummary | null>(null)
+const peerStunUrls = ref<string[]>([])
 const testingNetwork = ref(false)
 interface StunProbeResult {
   url: string
@@ -815,7 +847,9 @@ const selfTest = ref<{
 } | null>(null)
 const showTurnSettings = ref(false)
 const statusText = ref('正在穿透 NAT / 防火墙…')
-const failure = ref<{ title: string; message: string; hint: string } | null>(null)
+const failure = ref<{ code: FailureCode; title: string; message: string; hint: string } | null>(
+  null
+)
 const connectionLost = ref(false)
 const channelOpen = ref(false)
 const connectionState = ref<RTCPeerConnectionState>('new')
@@ -1050,18 +1084,19 @@ async function loadOnlineStun(): Promise<void> {
   }
 }
 
-watch([stunSelected, stunCustom, turnConfig], () => {
+watch([stunSelected, stunCustom, turnConfig, onlineStunServers], () => {
   selfTest.value = null
 }, { deep: true })
 
-function buildIceServers(): RTCIceServer[] {
-  const servers: RTCIceServer[] = stunUrls.value.map((url) => ({ urls: url }))
-  const urls = turnConfig.value.urls
+function buildIceServers(extraStun: string[] = []): RTCIceServer[] {
+  const urls = Array.from(new Set([...stunUrls.value, ...extraStun]))
+  const servers: RTCIceServer[] = urls.map((url) => ({ urls: url }))
+  const turnUrls = turnConfig.value.urls
     .split(/[\s,;]+/)
     .map((item) => item.trim())
     .filter((item) => /^turns?:/i.test(item))
-  if (!urls.length) return servers
-  const server: RTCIceServer = { urls }
+  if (!turnUrls.length) return servers
+  const server: RTCIceServer = { urls: turnUrls }
   const username = turnConfig.value.username.trim()
   if (username) {
     server.username = username
@@ -1069,6 +1104,16 @@ function buildIceServers(): RTCIceServer[] {
   }
   servers.push(server)
   return servers
+}
+
+/** 连接码里附带的 STUN：优先用自检通过的节点，最多 10 个 */
+function shareableStunUrls(): string[] {
+  const tested = selfTest.value?.stuns
+  if (tested?.length) {
+    const working = tested.filter((probe) => probe.ok).map((probe) => probe.url)
+    if (working.length) return working.slice(0, 10)
+  }
+  return stunUrls.value.slice(0, 10)
 }
 
 const publicCandidateCount = computed(() => {
@@ -1778,7 +1823,12 @@ async function handleControl(message: ControlMessage) {
         abortAllTransfers('对方已离开')
         closePeer()
       } else if (stage.value !== 'failed') {
-        failWith('对方已取消', '对方关闭了页面或取消了本次配对。', '请让对方重新生成连接码后再试。')
+        failWith(
+          ERROR_CODES.peerBye,
+          '对方已取消',
+          '对方关闭了页面或取消了本次配对。',
+          '请让对方重新生成连接码后再试。'
+        )
       }
       break
     case 'file-meta':
@@ -1923,9 +1973,9 @@ function waitForIceGathering(
   })
 }
 
-function createPeer(): RTCPeerConnection {
+function createPeer(extraStun: string[] = []): RTCPeerConnection {
   return new RTCPeerConnection({
-    iceServers: buildIceServers(),
+    iceServers: buildIceServers(extraStun),
     iceTransportPolicy: 'all',
     bundlePolicy: 'balanced',
     iceCandidatePoolSize: 0
@@ -2074,6 +2124,7 @@ function startWatchdog() {
     connectTimer = undefined
     if (stage.value === 'connected' || stage.value === 'failed' || !pc) return
     failWith(
+      ERROR_CODES.connectTimeout,
       'P2P 直连超时',
       symmetricNatLikely.value
         ? '25 秒内没有建立连接，检测到疑似对称型 NAT，仅靠 STUN 很难打洞成功。'
@@ -2098,6 +2149,7 @@ function startDisconnectTimer() {
       connectionLost.value = true
     } else if (stage.value !== 'failed') {
       failWith(
+        ERROR_CODES.handshakeLost,
         '连接中断',
         '握手过程中网络连接断开。',
         '请确认双方网络稳定后重置配对，重新交换一次连接码与回执码。'
@@ -2158,6 +2210,7 @@ function onDcClose(generation: number) {
   } else if (stage.value !== 'failed') {
     abortAllTransfers('连接未建立')
     failWith(
+      ERROR_CODES.dcClosed,
       '连接未能建立',
       '数据通道在握手阶段被关闭。',
       '请重置配对后重试；如果反复失败，建议双方切换到同一 Wi-Fi 或手机热点。'
@@ -2208,6 +2261,7 @@ function attachPcHandlers(peer: RTCPeerConnection, generation: number) {
         closePeer()
       } else {
         failWith(
+          ERROR_CODES.iceFailed,
           'P2P 直连失败',
           hasPublicCandidate.value
             ? '双方网络无法建立直连，常见于对称型 NAT、公司严格内网防火墙或校园网隔离。'
@@ -2227,9 +2281,9 @@ function attachPcHandlers(peer: RTCPeerConnection, generation: number) {
   }
 }
 
-function failWith(title: string, message: string, hint: string) {
+function failWith(code: FailureCode, title: string, message: string, hint: string) {
   stage.value = 'failed'
-  failure.value = { title, message, hint }
+  failure.value = { code, title, message, hint }
   connectionLost.value = false
   channelOpen.value = false
   autoJoining.value = false
@@ -2319,6 +2373,7 @@ async function resetPairing(ask = true) {
   peerName.value = ''
   iceCandidateCount.value = 0
   candidateSummary.value = null
+  peerStunUrls.value = []
   statusText.value = '正在穿透 NAT / 防火墙…'
   if (shouldClearQuery) void router.replace({ path: '/p2p' })
 }
@@ -2368,7 +2423,8 @@ async function createInvite() {
     const code = await encodeSignal({
       k: 'offer',
       sdp,
-      n: nickname.value.trim() || undefined
+      n: nickname.value.trim() || undefined,
+      stun: shareableStunUrls()
     })
     offerCode.value = code
     inviteLink.value = buildInviteLink(code, window.location.href)
@@ -2376,7 +2432,7 @@ async function createInvite() {
   } catch (error) {
     closePeer()
     stage.value = 'lobby'
-    ElMessage.error(`生成连接码失败：${errorMessage(error)}`)
+    ElMessage.error(`生成连接码失败 [${ERROR_CODES.offerEncodeFailed}]：${errorMessage(error)}`)
   } finally {
     creating.value = false
   }
@@ -2385,6 +2441,7 @@ async function createInvite() {
 async function handleJoin(raw: string) {
   if (!ensureSupported()) return
   answering.value = true
+  peerStunUrls.value = []
   try {
     const code = extractSignalCode(raw)
     if (!code) throw new Error('没有识别到有效连接码，请检查是否复制完整')
@@ -2395,9 +2452,10 @@ async function handleJoin(raw: string) {
 
     closePeer()
     candidateSummary.value = null
+    peerStunUrls.value = signal.stun ?? []
     peerGeneration += 1
     const generation = peerGeneration
-    const peer = createPeer()
+    const peer = createPeer(peerStunUrls.value)
     pc = peer
     connectionState.value = 'new'
     attachPcHandlers(peer, generation)
@@ -2436,6 +2494,7 @@ async function handleJoin(raw: string) {
   } catch (error) {
     closePeer()
     failure.value = {
+      code: ERROR_CODES.answerFailed,
       title: '无法生成回执码',
       message: errorMessage(error),
       hint: '请确认复制的是完整的连接码。如果连接码已过期，请让对方重新生成后重试。'
@@ -2473,7 +2532,7 @@ async function confirmAnswer() {
     statusText.value = '正在穿透 NAT / 防火墙…'
     startWatchdog()
   } catch (error) {
-    ElMessage.error(`配对失败：${errorMessage(error)}`)
+    ElMessage.error(`配对失败 [${ERROR_CODES.answerRejected}]：${errorMessage(error)}`)
   } finally {
     confirming.value = false
   }
@@ -2936,6 +2995,24 @@ onBeforeUnmount(() => {
   margin: 0 auto 10px;
   font-size: 12px;
   color: #8a6d3b;
+}
+
+.failure-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 auto 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #f4f6f9;
+  color: #606266;
+  font-size: 12px;
+}
+
+.failure-code code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 600;
+  color: #c45656;
 }
 
 .failure-actions {

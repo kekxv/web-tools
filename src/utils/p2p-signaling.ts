@@ -24,6 +24,27 @@ export interface SignalPayload {
   sdp: string
   /** 昵称，可选 */
   n?: string
+  /**
+   * 发起方使用的 STUN 地址（最多 10 个），可选。
+   * 不含 TURN 账号密码；接收方可以复用这些节点收集自己的候选。
+   */
+  stun?: string[]
+}
+
+/** 连接码里最多附带多少个 STUN，避免口令过长、对方建连变慢 */
+const MAX_SHARED_STUN = 10
+
+function sanitizeStunList(input: readonly string[]): string[] {
+  const urls: string[] = []
+  for (const raw of input) {
+    const url = raw.trim()
+    if (!/^stuns?:[^\s]+$/i.test(url)) continue
+    if (url.length > 200) continue
+    if (urls.includes(url)) continue
+    urls.push(url)
+    if (urls.length >= MAX_SHARED_STUN) break
+  }
+  return urls
 }
 
 /** 数据通道 SDP 里真正需要的行，其余（音视频编解码、ssrc、extmap 等）一律丢掉 */
@@ -300,11 +321,13 @@ async function gunzipBytes(input: Uint8Array): Promise<Uint8Array> {
  */
 export async function encodeSignal(payload: Omit<SignalPayload, 'v'>): Promise<string> {
   if (!payload.sdp) throw new Error('缺少 SDP 内容')
+  const stun = payload.stun?.length ? sanitizeStunList(payload.stun) : []
   const body: SignalPayload = {
     v: SIGNAL_VERSION,
     k: payload.k,
     sdp: payload.sdp,
-    ...(payload.n ? { n: payload.n } : {})
+    ...(payload.n ? { n: payload.n } : {}),
+    ...(stun.length ? { stun } : {})
   }
   const raw = utf8Encode(JSON.stringify(body))
   let packed: Uint8Array = raw
@@ -354,12 +377,20 @@ export async function decodeSignal(code: string): Promise<SignalPayload> {
   if (typeof data.sdp !== 'string' || !data.sdp) throw new Error('连接码缺少 SDP 内容')
   if (data.sdp.length > 200_000) throw new Error('连接码内容异常')
   if (data.n !== undefined && typeof data.n !== 'string') throw new Error('连接码昵称异常')
+  if (
+    data.stun !== undefined &&
+    (!Array.isArray(data.stun) || data.stun.some((item) => typeof item !== 'string'))
+  ) {
+    throw new Error('连接码 STUN 列表异常')
+  }
+  const stun = data.stun ? sanitizeStunList(data.stun) : []
 
   return {
     v: SIGNAL_VERSION,
     k: data.k,
     sdp: data.sdp,
-    ...(data.n ? { n: data.n.slice(0, 40) } : {})
+    ...(data.n ? { n: data.n.slice(0, 40) } : {}),
+    ...(stun.length ? { stun } : {})
   }
 }
 
